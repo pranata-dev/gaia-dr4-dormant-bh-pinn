@@ -17,6 +17,10 @@ gaia-bh-pinn/
 ├── README.md                   # Public portfolio entry point
 ├── research/
 │   ├── DATA_SCHEMA.md          # Gaia DR4 ingestion contract + web JSON contract
+│   ├── notebooks/              # Primary interactive execution (Kaggle/Colab/Local)
+│   │   ├── 00_dr4_schema_and_fetch.ipynb      # Live DR4 TAP schema check & ingestion
+│   │   ├── 01_phase1_synthetic_pinn.ipynb     # Phase 1 synthetic Kepler testbed & PINN
+│   │   └── 02_phase2_dr4_train_and_export.ipynb # Phase 2 DR4 training & web export
 │   ├── 00_inspect_schema.py    # Live ESA Gaia DR4 TAP schema inspector (run before ADQL)
 │   ├── 01_fetch_dr4.py         # ADQL / DataLink ingestion and server-side cross-matching
 │   ├── 02_synthetic_test.py    # Synthetic Kepler orbit verification (BH1/BH2/BH3 regimes)
@@ -123,7 +127,7 @@ Design scripts to run cleanly with automatic device selection (`cuda` > `mps` > 
 
 ### Python & TypeScript Style
 - Fixed random seed helper (`set_seed(42)`) across `random`, `numpy`, and `torch`.
-- Modular code: shared physics equations live in `research/src/physics.py`, architectures in `research/src/models.py`; numbered scripts orchestrate execution via `argparse` CLI flags rather than hardcoded paths.
+- Modular code: shared physics equations live in `research/src/physics.py`, architectures in `research/src/models.py`; primary interactive execution lives in `research/notebooks/` (`00_dr4_schema_and_fetch.ipynb`, `01_phase1_synthetic_pinn.ipynb`, `02_phase2_dr4_train_and_export.ipynb`), while numbered `.py` scripts orchestrate CLI execution via `argparse` flags rather than hardcoded paths.
 - Type hints and concise NumPy-style docstrings on all public functions and classes.
 - Unit tests (`pytest` under `research/tests/`) required for coordinate transforms, Kepler solver, chain-rule derivatives, and JSON export schema validation.
 

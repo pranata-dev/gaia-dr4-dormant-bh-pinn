@@ -34,6 +34,10 @@ gaia-bh-pinn/
 ├── README.md                   # Project overview and quickstart
 ├── research/
 │   ├── DATA_SCHEMA.md          # Gaia DR4 ingestion notes and web JSON contract
+│   ├── notebooks/              # Primary interactive execution (Local / Kaggle / Colab)
+│   │   ├── 00_dr4_schema_and_fetch.ipynb      # DR4 TAP schema check & epoch ingestion
+│   │   ├── 01_phase1_synthetic_pinn.ipynb     # Phase 1 synthetic testbed & PINN
+│   │   └── 02_phase2_dr4_train_and_export.ipynb # Phase 2 DR4 training & JSON export
 │   ├── 00_inspect_schema.py    # Live ESA Gaia DR4 TAP schema verification
 │   ├── 01_fetch_dr4.py         # Authenticated Gaia DR4 query & DataLink fetcher
 │   ├── 02_synthetic_test.py    # Kepler synthetic orbit validation suite
@@ -92,6 +96,13 @@ GAIA_PASS=your_esa_cosmos_password
 ```
 
 ### 4. Planned Execution Order
+
+Primary interactive execution (Local / Kaggle / Google Colab) lives in `research/notebooks/`:
+1. `research/notebooks/00_dr4_schema_and_fetch.ipynb` — Live DR4 TAP schema verification and epoch ingestion
+2. `research/notebooks/01_phase1_synthetic_pinn.ipynb` — Phase 1 synthetic Kepler testbed, baselines, and PINN validation
+3. `research/notebooks/02_phase2_dr4_train_and_export.ipynb` — Phase 2 real DR4 training, ensemble UQ, and web JSON export
+
+Optional script equivalents:
 ```bash
 python research/00_inspect_schema.py          # Verify live DR4 table/column names
 python research/02_synthetic_test.py          # Verify PINN vs NN baseline on synthetic data
