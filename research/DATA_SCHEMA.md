@@ -1,116 +1,149 @@
-# DATA_SCHEMA.md — Gaia DR4 Ingestion and Web Export Contract
+# DATA_SCHEMA.md — Gaia DR4 Ingestion, CCD Preprocessing, and Web JSON Contract
 
-This document defines (1) ESA Gaia DR4 archive constraints and verification requirements, (2) internal canonical `.parquet` schemas for `research/`, and (3) the strict JSON contract consumed by the Phase 3 Next.js + React Three Fiber visualizer (`web/public/data/black_holes_dr4.json`).
+**Schema Version:** 1.1.0 (Synchronized with Gaia DR4 catalog/CCD model + Blueprint 1/2 audit)
 
-**Important:** Exact Gaia DR4 table and column identifiers for epoch astrometry, NSS orbital solutions, and `spurious_signal` must be confirmed programmatically against the live ESA Gaia Archive TAP schema using `research/00_inspect_schema.py` before executing production queries. Items marked `[VERIFY-LIVE]` below are expected logical fields, not guaranteed final DR4 column spellings.
+This document defines:
+1. ESA Gaia DR4 archive constraints, catalog tables, and 10-CCD `epoch_astrometry` structure.
+2. Internal canonical `.parquet` schemas (`data/processed/` and `data/synthetic/`).
+3. The strict JSON contract (`web/public/data/black_holes_dr4.json`) validated by Pydantic v2 (Python) and Zod (TypeScript) for the Phase 3 Next.js + React Three Fiber visualizer.
+
+**Live Verification Rule:** Exact column spellings, data types, and DataLink retrieval keys marked `[VERIFY-LIVE]` must be programmatically verified against the live ESA Gaia DR4 Archive using `research/notebooks/00_dr4_schema_and_fetch.ipynb` before running production ingestion.
 
 ---
 
-## 1. ESA Gaia DR4 Archive Constraints
+## 1. ESA Gaia DR4 Archive Constraints and Table Mapping
 
 - **Mission Coverage:** 66 months (July 2014 – January 2020), released December 2, 2026.
-- **Query Quotas:** Maximum 5 concurrent queries and 50 queued jobs per authenticated user. Always run `Gaia.login()` (credentials via `.env`) and prefer `launch_job_async`.
-- **Cross-Matching:** Upload external catalogs (e.g., Gaia BH1/BH2/BH3 literature IDs, archival RV lists) via `upload_resource` and `JOIN` server-side rather than chaining client-side spatial `OR` blocks.
-- **DataLink Product Keys:** DR4 replaces legacy product identifiers (`RAW` -> `DATAMODEL_GAIA`, `INDIVIDUAL` -> `DATAMODEL_STANDARD`). Verify exact `retrieval_type` tags for epoch astrometry inside `00_inspect_schema.py`.
+- **Query Quotas:** Maximum 5 concurrent queries and 50 queued jobs per authenticated user. Authenticate via `Gaia.login()` (`.env` credentials) and prefer `launch_job_async` + server-side `upload_resource` joins.
+- **DataLink Product Keys:** DR4 replaces legacy product identifiers (`RAW` -> `DATAMODEL_GAIA`, `INDIVIDUAL` -> `DATAMODEL_STANDARD`). Retrieve `epoch_astrometry` via DataLink / Massive Data Service (`retrieval_type='EPOCH_ASTROMETRY'` `[VERIFY-LIVE]`), not standard TAP queries.
 
-### Logical Gaia DR4 Table Mapping
+### 1.1 Gaia DR4 Catalog Mapping
 
-| Role | Expected Table Name / Prefix | Status | Notes |
-| :--- | :--- | :--- | :--- |
-| Primary Consolidated Catalog | `gaiadr4.gaia_source` | `[VERIFY-LIVE]` | Consolidated astrometry/photometry (~2B high-quality sources) |
-| Extended Source Tables | `gaiadr4.all_source_astrometry`, `all_source_photometry`, `all_source_rvs`, `all_source_flags`, `all_source_match` | `[VERIFY-LIVE]` | Full ~2.79B source coverage split by modality |
-| Scan-Angle Artifact Diagnostics | `gaiadr4.spurious_signal` | `[VERIFY-LIVE]` | Crucial for rejecting false-positive orbital wobble |
-| Orbital / Non-Single Star Solutions | `gaiadr4.nss_*` (or DR4 orbital solution table) | `[VERIFY-LIVE]` | Reference $P, e, i, \omega, \Omega, T_0, a_0$ and mass estimates for benchmark comparison |
-| Epoch Astrometry (Time-Series) | DataLink `EPOCH_ASTROMETRY` (`DATAMODEL_STANDARD`) | `[VERIFY-LIVE]` | Irregular 1D along-scan (AL) abscissae, scan angles, uncertainties |
-| Epoch RV / RVS Spectra (Optional) | DataLink `EPOCH_RADIAL_VELOCITY` / RVS | `[VERIFY-LIVE]` | Optional constraint to break $\pm z$ degeneracy on partial-arc orbits |
+| Role | Table / DataLink Key | Status | Notes & Join Precautions |
+| :--- | :--- | :---: | :--- |
+| Dedicated BH Binary Catalog | `gaiadr4.bh_two_body_orbit` | `[VERIFY-LIVE]` | 126 binary entries: 26 Level 1 solid (BH1–BH3 + 23 new), 29 Level 2 uncertain, 71 Level 3 refuted. Exclude 11 isolated microlensing BH candidates from binary orbital modeling. |
+| Standard NSS Orbital Solutions | `gaiadr4.nss_two_body_orbit` | `[VERIFY-LIVE]` | General astrometric/spectroscopic binaries. Never join on `source_id` alone—check `solution_type` and `special_solution_flag`. |
+| Supplementary NSS Orbits | `gaiadr4.nss_two_body_orbit_supp` | `[VERIFY-LIVE]` | Supplementary orbital solutions that can supersede primary rows for specific sources; reconcile systematically rather than blind concatenation. |
+| NSS Companion Masses | `gaiadr4.nss_masses`, `gaiadr4.nss_masses_supp` | `[VERIFY-LIVE]` | Derived reference masses for cross-validation. |
+| Primary Consolidated Catalog | `gaiadr4.gaia_source` | `[VERIFY-LIVE]` | ~2B high-quality consolidated sources (astrometry, photometry). |
+| Extended Modality Tables | `gaiadr4.all_source_astrometry`, `all_source_photometry`, `all_source_rvs`, `all_source_flags`, `all_source_match` | `[VERIFY-LIVE]` | Full ~2.79B source coverage split by modality. |
+| Scan-Angle Artifact Audit | `gaiadr4.spurious_signal` | `[VERIFY-LIVE]` | Essential for auditing false-positive orbital wobble and scan-angle harmonics. |
+| Epoch Astrometry (CCD-Level) | DataLink `EPOCH_ASTROMETRY` (`DATAMODEL_STANDARD`) | `[VERIFY-LIVE]` | One row per `(source_id, transit_id)` with 10-element CCD arrays (`SM` + `AF1..AF9`). |
+| Epoch RV & Photometry (Optional) | DataLink `EPOCH_RADIAL_VELOCITY`, `EPOCH_PHOTOMETRY` | `[VERIFY-LIVE]` | Cohort B RV validation & eclipsing/variability checks. |
+
+### 1.2 Priority Columns in `gaiadr4.bh_two_body_orbit` (`[VERIFY-LIVE]`)
+`source_id`, `gaia_black_hole_candidate_id`, `gaia_black_hole_name`, `confidence_level` (1 / 2 / 3), `refute_reason`, `special_solution_flag`, `solution_type` (`Orbital`, `AstroSpectroSB1`, `SB1`), `period`, `eccentricity`, `inclination`, `arg_periastron`, `pos_ascending_node`, `parallax`, `mass_function_astro`.
 
 ---
 
-## 2. Internal Canonical Schemas (`data/processed/`)
+## 2. Gaia DR4 `epoch_astrometry` 10-CCD Structure & Preprocessing Rules
 
-### 2.1 System Metadata Table: `data/processed/systems_meta.parquet`
+Each row in `gaiadr4.epoch_astrometry` represents one `(source_id, transit_id)` transit, with per-CCD fields stored as 10-element arrays (`SM` and `AF1`–`AF9`; note `AF9` can be null on CCD row 4).
 
-One row per target binary system (`system_id`).
+| Field (`[VERIFY-LIVE]`) | Structure | Unit / Type | Preprocessing Rule |
+| :--- | :--- | :--- | :--- |
+| `source_id` | Scalar | `int64` | Store as `string` in JSON (avoid JS 53-bit precision loss). |
+| `transit_id` | Scalar | `int64` | **Mandatory grouping key** for `train/val/test` splitting. |
+| `obs_time_tcb` | `Array[10]` | `int64` ns since J2010.0 TCB | Mask nulls first; never cast absolute ns directly to `float64`! |
+| `obs_time_bary_corr` | Scalar | `int64` ns | Apply barycentric time correction in `int64` before subtracting `t_ref_ns` and dividing by `8.64e13` (days). |
+| `centroid_pos_al` | `Array[10]` | `float64` mas | 1D along-scan centroid abscissa. |
+| `centroid_pos_error_al` | `Array[10]` | `float64` mas | Formal AL uncertainty (includes IPD/calibration excess noise). |
+| `scan_pos_angle` | `Array[10]` | `float64` deg | Convert to radians (`np.deg2rad`); varies slightly across CCDs. |
+| `colour_factor_al` | `Array[10]` | `float64` | Chromatic centroid correction factor; log and verify applicability. |
+| `parallax_factor_al` | Scalar | `float64` | Transit-level along-scan parallax factor $\Pi_{\text{AL}}$. |
+| `used_by_agis_al` | `Array[10]` | `bool` | **Do NOT blindly filter `False`!** AGIS single-star solver can reject real binary periastron excursions. Keep flag for Clean vs. All sensitivity tests. |
+| `multipeak`, `blended` | Scalar | `bool` | Transit-level flags. Route into Clean vs. Robustness samples (test with Student-$t$ likelihood). |
+| `agis_source_excess_noise` | Scalar | `float64` mas | **Do NOT blindly add in quadrature** to $\sigma_{\text{centroid,AL}}$ during binary fitting (absorbs binary wobble). Estimate a learnable jitter $s$ instead. |
+
+### Int64 Timestamp Conversion Rule (Mandatory)
+```python
+# Mask nulls before int64 conversion; preserve nanosecond precision
+valid = np.isfinite(obs_time_tcb) & np.isfinite(centroid_pos_al) & (centroid_pos_error_al > 0)
+t_ns = np.asarray(obs_time_tcb[valid], dtype=np.int64) + np.int64(obs_time_bary_corr)
+t_days = (t_ns - t_ref_ns) / 8.64e13
+t_yr = t_days / 365.25
+```
+
+### Intra-Transit Correlation Policy
+Because ~9–10 CCD observations in one `transit_id` span tens of seconds and share satellite attitude errors, Phase 2 stores **both**:
+1. Exploded CCD-level rows (`epochs_al_ccd.parquet`) for CCD-level NLL + learnable jitter $s$.
+2. Transit-level inverse-variance weighted normal points (`epochs_al_transit.parquet`) as an independent correlation-free sensitivity check.
+
+---
+
+## 3. Internal Canonical Schemas (`data/synthetic/` and `data/processed/`)
+
+Generated by `research/notebooks/01_phase1_synthetic_pinn.ipynb` (synthetic testbed) and `research/notebooks/00_dr4_schema_and_fetch.ipynb` (live Gaia DR4 ingestion).
+
+### 3.1 System Metadata: `systems_meta.parquet`
 
 | Column | Type | Unit | Description |
 | :--- | :--- | :--- | :--- |
-| `system_id` | `string` | — | Slug identifier (e.g., `gaia-bh1`, `dr4-cand-001`) |
-| `source_id` | `int64` | — | Official Gaia DR4 `source_id` (store as string in JSON to avoid JS 53-bit int precision loss) |
+| `system_id` | `string` | — | Canonical slug (e.g., `syn-bh1`, `gaia-bh1`, `dr4-cand-001`) |
+| `source_id` | `int64` | — | Official Gaia DR4 `source_id` (synthetic sentinel negative or zero) |
 | `display_name` | `string` | — | Human-readable label |
-| `category` | `string` | — | `benchmark_bh`, `dr4_candidate`, `synthetic`, `control_non_bh` |
-| `ra_deg`, `dec_deg` | `float64` | deg | ICRS reference coordinates |
-| `parallax_mas` | `float64` | mas | Catalog parallax $\varpi$ |
-| `parallax_err_mas` | `float64` | mas | Standard error $\sigma_\varpi$ |
-| `distance_pc` | `float64` | pc | Distance estimate (document estimator method: inverse vs. geometric prior) |
+| `category` | `string` | — | `synthetic`, `benchmark_bh`, `dr4_candidate`, `control_non_bh` |
+| `cohort` | `string` | — | `A_astrometry_only`, `B_astro_spectro`, `C_rv_control` |
+| `confidence_level` | `int8` | — | `1` (solid), `2` (uncertain), `3` (refuted), `0` (synthetic) |
+| `solution_type` | `string` | — | `Orbital`, `AstroSpectroSB1`, `SB1`, `Synthetic` |
+| `special_solution_flag` | `bool` | — | Whether `bh_two_body_orbit` uses a specialized solution |
+| `ra_deg`, `dec_deg` | `float64` | deg | ICRS coordinates |
+| `parallax_mas`, `parallax_err_mas` | `float64` | mas | Catalog parallax $\varpi$ and formal error $\sigma_\varpi$ |
+| `distance_pc`, `distance_method` | `float64`, `string` | pc | Distance estimate & estimator (`geometric_prior` vs `inverse_plx`) |
 | `pmra_mas_yr`, `pmdec_mas_yr` | `float64` | mas/yr | Reference proper motions ($\mu_\alpha^*, \mu_\delta$) |
-| `m_star_msun` | `float64` | $M_\odot$ | Primary luminous star mass prior $M_*$ |
-| `m_star_err_msun` | `float64` | $M_\odot$ | Uncertainty $\sigma_{M_*}$ |
-| `m_star_source` | `string` | — | Literature/catalog reference for $M_*$ |
-| `ref_period_days` | `float64` | days | Published/DR4 reference orbital period $P$ (nullable for blind test) |
-| `ref_ecc` | `float64` | — | Published/DR4 reference eccentricity $e$ |
-| `ref_inc_deg` | `float64` | deg | Published/DR4 reference inclination $i$ |
-| `ref_m_bh_msun` | `float64` | $M_\odot$ | Published/DR4 reference companion mass |
-| `ref_m_bh_err_msun` | `float64` | $M_\odot$ | Published/DR4 reference companion mass error |
-| `has_rv` | `bool` | — | Whether radial velocity epochs are bundled |
-| `spurious_flag` | `string` | — | Clean / warning / flagged from `spurious_signal` audit |
-| `n_epochs_al` | `int32` | — | Number of valid AL astrometric epochs used |
-| `baseline_days` | `float64` | days | $t_{\max} - t_{\min}$ |
-| `orbit_coverage_ratio` | `float64` | — | `baseline_days / ref_period_days` (if known) |
+| `m_star_msun`, `m_star_err_msun`, `m_star_source` | `float64`, `float64`, `string` | $M_\odot$ | Primary luminous star mass prior $M_*$, error, and provenance |
+| `ref_period_days`, `ref_ecc`, `ref_inc_deg` | `float64` | d, —, deg | Published/DR4 reference elements (post-hoc comparison only) |
+| `ref_m_bh_msun`, `ref_m_bh_err_msun`, `ref_mass_func_msun` | `float64` | $M_\odot$ | Reference companion mass, error, and astrometric mass function |
+| `has_rv` | `bool` | — | Whether RV epochs exist in `epochs_rv.parquet` |
+| `spurious_flag` | `string` | — | `clean`, `warning`, or `flagged` from `spurious_signal` audit |
+| `n_transits_al`, `n_ccds_al` | `int32` | — | Counts of unique transits and valid CCD measurements |
+| `baseline_days`, `orbit_coverage_ratio` | `float64` | d, — | $t_{\max} - t_{\min}$ and `baseline_days / ref_period_days` |
 
-### 2.2 Astrometric Epoch Table: `data/processed/epochs_al.parquet`
-
-Long-format table containing every valid astrometric transit for each system.
+### 3.2 Astrometric Epochs: `epochs_al_ccd.parquet` (and `epochs_al_transit.parquet` / `data/synthetic/epochs_al.parquet`)
 
 | Column | Type | Unit | Description |
 | :--- | :--- | :--- | :--- |
 | `system_id` | `string` | — | Foreign key matching `systems_meta.parquet` |
 | `source_id` | `int64` | — | Gaia DR4 `source_id` |
-| `epoch_bjd_tcb` | `float64` | days | Observation timestamp in BJD/TCB |
-| `t_yr` | `float64` | yr | Relative time from `t_ref` in Julian years (`(epoch - t_ref) / 365.25`) |
+| `transit_id` | `int64` | — | Unique transit identifier (grouping key for splits) |
+| `ccd_index` | `int8` | — | `0..9` (`SM`, `AF1..AF9`), or `-1` for transit normal point / synthetic |
+| `t_ns_rel` | `int64` | ns | Barycentric-corrected relative timestamp $t_{\text{ns}} - t_{\text{ref,ns}}$ |
+| `t_yr` | `float64` | yr | Relative Julian years (`t_ns_rel / (8.64e13 * 365.25)`) |
 | `tau` | `float64` | — | Normalized solver time mapped to `[-1, 1]` |
-| `w_al_obs_mas` | `float64` | mas | Observed 1D along-scan position/abscissa relative to reference origin |
-| `w_al_err_mas` | `float64` | mas | Formal 1D along-scan uncertainty $\sigma_k$ |
+| `w_al_obs_mas`, `w_al_err_mas` | `float64` | mas | Observed 1D AL position and formal centroid error $\sigma_k$ |
 | `scan_angle_rad` | `float64` | rad | Scan position angle $\psi_k$ (East of North) |
-| `parallax_factor_al` | `float64` | — | Projected parallax factor along scan direction (or separate `f_alpha`, `f_delta`) |
-| `is_outlier_flag` | `bool` | — | Quality/centroid outlier flag (kept for audit, excluded from primary loss) |
-| `split_role` | `string` | — | `train`, `val`, or `test` (per-system holdout mask for out-of-sample evaluation) |
+| `parallax_factor_al` | `float64` | — | Along-scan parallax factor $\Pi_{\text{AL}}$ |
+| `colour_factor_al` | `float64` | — | Chromatic factor (nullable in synthetic mode) |
+| `used_by_agis_al`, `multipeak`, `blended` | `bool` | — | Gaia quality flags (preserved for sensitivity audits) |
+| `split_role_random`, `split_role_chrono` | `string` | — | `train`, `val`, or `test` assigned strictly at `transit_id` level |
 
-### 2.3 Optional Radial Velocity Table: `data/processed/epochs_rv.parquet`
+### 3.3 Optional Radial Velocity Epochs: `epochs_rv.parquet`
 
-| Column | Type | Unit | Description |
-| :--- | :--- | :--- | :--- |
-| `system_id` | `string` | — | Foreign key |
-| `epoch_bjd_tcb` | `float64` | days | Timestamp in BJD/TCB |
-| `t_yr` | `float64` | yr | Relative time in Julian years |
-| `rv_kms` | `float64` | km/s | Observed heliocentric/barycentric radial velocity |
-| `rv_err_kms` | `float64` | km/s | Formal RV uncertainty |
-| `rv_source` | `string` | — | `gaia_dr4_rvs` or external archival survey name |
+`system_id` (`string`), `epoch_bjd_tcb` (`float64`, d), `t_yr` (`float64`, yr), `rv_kms` (`float64`, km/s), `rv_err_kms` (`float64`, km/s), `rv_source` (`string`).
 
 ---
 
-## 3. Coordinate Convention for Frontend Export
+## 4. Coordinate Convention for Frontend Export
 
-- Store `source_id` strictly as a **string** in JSON (JavaScript `Number` loses precision on 64-bit Gaia `source_id` values).
-- Orbital trajectory vectors `[x_au, y_au, z_au]` represent the **luminous star position relative to the barycenter** in AU:
-  - `+x`: East ($\Delta\alpha^*$)
-  - `+y`: North ($\Delta\delta$)
-  - `+z`: Away from observer along line of sight
-- Note for Three.js / React Three Fiber rendering: Three.js uses a right-handed Y-up viewport. Keep raw astronomical `[x_au, y_au, z_au]` untouched in JSON and apply the visual mapping/scaling transform strictly inside the R3F scene component.
+- Always serialize `source_id` and `transit_id` as **strings** in JSON (JavaScript `Number` loses precision beyond $2^{53} - 1$).
+- Trajectory vectors `[x, y, z]` represent the **luminous companion star position relative to the barycenter in AU**: `+x` East ($\Delta\alpha^*$), `+y` North ($\Delta\delta$), `+z` away from observer.
+- Keep raw astronomical `[x, y, z]` untouched in JSON; apply Three.js Y-up viewport mapping strictly inside React Three Fiber components.
+- UI must label 3D `z` coordinates explicitly as **model-reconstructed** (not directly measured by 1D Gaia astrometry).
 
 ---
 
-## 4. Web JSON Contract (`web/public/data/black_holes_dr4.json`)
+## 5. Web JSON Contract (`web/public/data/black_holes_dr4.json`, Schema `1.1.0`)
 
-Generated by `research/export_to_web.py` (validated with Pydantic) and parsed in Phase 3 with Zod. No `NaN` or `Infinity` values permitted (use `null` for missing optional fields).
+Exported by `research/notebooks/02_phase2_dr4_train_and_export.ipynb`, validated with Pydantic v2 before writing, and parsed with Zod in Phase 3. Strictly zero `NaN` or `Infinity` values (use `null` for missing optional fields). Numeric values below are illustrative schema examples only.
 
 ```json
 {
-  "schema_version": "1.0.0",
-  "generated_at_utc": "2027-01-15T12:00:00Z",
-  "model_commit": "a1b2c3d",
+  "schema_version": "1.1.0",
+  "generated_at_utc": "2027-01-20T12:00:00Z",
+  "model_commit": "b138745",
   "data_release": "Gaia DR4",
   "physical_constants": {
-    "G_au3_msun_yr2": 39.4784176,
+    "G_au3_msun_yr2": 39.478417604357,
     "chandrasekhar_limit_msun": 1.4,
     "tov_limit_range_msun": [2.1, 3.0]
   },
@@ -120,54 +153,81 @@ Generated by `research/export_to_web.py` (validated with Pydantic) and parsed in
       "source_id": "4373465352415301632",
       "display_name": "Gaia BH1",
       "category": "benchmark_bh",
+      "cohort": "A_astrometry_only",
+      "confidence_level": 1,
+      "solution_type": "Orbital",
+      "special_solution_flag": false,
       "sky_coords": {
         "ra_deg": 262.1712,
         "dec_deg": -0.5811,
         "distance_pc": 480.0,
+        "distance_method": "geometric_prior",
         "parallax_mas": 2.08,
         "parallax_err_mas": 0.02
       },
       "stellar_primary": {
         "m_star_msun": 0.93,
         "m_star_err_msun": 0.05,
-        "source": "El-Badry et al. 2023 (update to DR4 ref)"
+        "flux_ratio_beta_assumed": 0.0,
+        "source": "DR4 / spectroscopic prior"
       },
       "reference_solution": {
-        "m_bh_msun": 9.62,
-        "m_bh_err_msun": 0.18,
-        "period_days": 185.59,
-        "eccentricity": 0.451,
+        "m_bh_msun": 8.9,
+        "m_bh_err_msun": 0.3,
+        "period_days": 185.4,
+        "eccentricity": 0.45,
         "inclination_deg": 126.6,
-        "source": "Published reference (update to DR4)"
+        "source": "gaiadr4.bh_two_body_orbit (verify live)"
       },
       "metadata": {
-        "n_epochs_al": 45,
+        "n_transits_al": 52,
+        "n_ccds_al": 468,
         "has_rv": true,
-        "baseline_days": 2008.0,
+        "rv_used_in_primary_fit": false,
+        "baseline_days": 2008.9,
         "orbit_coverage_ratio": 10.82,
         "spurious_signal_status": "clean",
-        "degeneracy_note": null
+        "degeneracy_note": "1D AL astrometry without RV is invariant under z -> -z reflection."
+      },
+      "classical_baseline": {
+        "method": "TRF_LSQ_plus_emcee",
+        "m_bh_mean_msun": 9.12,
+        "m_bh_std_msun": 0.25,
+        "holdout_al_rms_mas": 0.052,
+        "reduced_chi2": 1.15,
+        "dof_mode": "physical_dof"
       },
       "pinn_inference": {
-        "best_lambda_phys": 1.0,
-        "best_lambda_cons": 0.1,
         "encoding": "fourier_mlp",
-        "ensemble_size": 10,
-        "m_bh_mean_msun": 9.55,
-        "m_bh_std_msun": 0.24,
-        "m_bh_ci90_msun": [9.15, 9.94],
-        "mu_eff_msun": 7.93,
-        "holdout_al_rms_mas": 0.14,
-        "pure_nn_holdout_al_rms_mas": 0.61,
-        "reduced_chi2": 1.08,
-        "max_rel_energy_drift": 0.0021
+        "precision": "float64",
+        "optimizer": "AdamW+LBFGS",
+        "observation_granularity": "ccd_nll_jitter",
+        "learned_jitter_s_mas": 0.015,
+        "best_lambda_phys": 1.0,
+        "best_lambda_cons": 0.0,
+        "ensemble_size": 5,
+        "m_bh_mean_msun": 9.08,
+        "m_bh_std_msun": 0.28,
+        "m_bh_ci90_msun": [8.62, 9.54],
+        "mu_eff_msun": 7.47,
+        "holdout_al_rms_mas": 0.051,
+        "pure_nn_holdout_al_rms_mas": 0.548,
+        "reduced_chi2": 1.09,
+        "dof_mode": "physical_dof",
+        "max_rel_energy_drift_mean": 0.0074,
+        "max_rel_ang_mom_drift_mean": 0.0092
       },
-      "raw_epochs": [
+      "raw_transits": [
         {
+          "transit_id": "12345678901234567",
           "t_days": 0.0,
           "w_al_obs_mas": 0.42,
-          "w_al_err_mas": 0.08,
+          "w_al_err_mas": 0.07,
           "scan_angle_rad": 1.24,
+          "n_ccds_used": 9,
+          "used_by_agis_fraction": 1.0,
+          "multipeak": false,
+          "blended": false,
           "split_role": "train",
           "pinn_residual_mas": 0.03,
           "pure_nn_residual_mas": 0.01
@@ -176,18 +236,18 @@ Generated by `research/export_to_web.py` (validated with Pydantic) and parsed in
       "lambda_sweeps": [
         {
           "lambda_phys": 0.0,
-          "label": "Pure Data NN",
+          "label": "Pure Data NN (Fourier)",
           "m_bh_msun": null,
-          "holdout_al_rms_mas": 0.61,
+          "holdout_al_rms_mas": 0.548,
           "trajectory_au": [
             { "t_days": 0.0, "x": 1.02, "y": -0.45, "z": 0.21 }
           ]
         },
         {
           "lambda_phys": 1.0,
-          "label": "Optimal PINN",
-          "m_bh_msun": 9.55,
-          "holdout_al_rms_mas": 0.14,
+          "label": "Barycentric PINN (Optimal)",
+          "m_bh_msun": 9.08,
+          "holdout_al_rms_mas": 0.051,
           "trajectory_au": [
             { "t_days": 0.0, "x": 1.01, "y": -0.44, "z": 0.20 }
           ],
@@ -198,23 +258,23 @@ Generated by `research/export_to_web.py` (validated with Pydantic) and parsed in
       ],
       "diagnostics": {
         "loss_history": {
-          "epoch": [1, 100, 200],
-          "data_loss": [12.4, 1.3, 1.04],
-          "ode_loss": [8.1, 0.05, 0.004],
-          "cons_loss": [2.0, 0.02, 0.001]
+          "iter": [1, 150, 800, 1050],
+          "data_loss": [180.0, 1.5, 5.2, 0.94],
+          "ode_loss": [null, 9500.0, 4.8, 0.06],
+          "cons_loss": [null, null, 0.02, 0.0001],
+          "m_bh_msun": [5.0, 5.0, 6.1, 9.08]
         },
         "conservation_profile": {
-          "t_days": [0.0, 10.0],
-          "rel_energy_drift": [0.0, 0.0004],
-          "rel_ang_mom_drift": [0.0, 0.0002]
+          "tau": [-1.0, 0.0, 1.0],
+          "rel_energy_drift_mean": [0.001, 0.004, 0.002],
+          "rel_ang_mom_drift_mean": [0.002, 0.005, 0.003]
         }
       }
     }
   ]
 }
 ```
-*(Numeric example values above are illustrative mock placeholders showing formatting, precision, and field types only; `export_to_web.py` overwrites them strictly with verified DR4 data and trained model outputs.)*
 
-### Downsampling Rule for Web Performance
-- Sample `trajectory_au` smoothly at 200–400 points per orbital cycle (capped at ~1,200 points per system for multi-orbit systems like Gaia BH1) so the JSON payload stays lightweight (< 2–4 MB total gzipped) for fast Vercel loads.
-- Store `loss_history` sampled logarithmically or every 25–50 epochs (~100 points max per system).
+### Downsampling & Payload Budget
+- Cap `trajectory_au` at ~300–1,200 points per system (200–400 points/cycle for single-orbit systems; one clean representative cycle + full-baseline residual summary for multi-orbit BH1) so the total bundle stays `< 2–4 MB` gzipped for fast Vercel loads.
+- Store transit-level normal points inside `raw_transits` for web rendering while retaining full CCD arrays locally in `data/processed/epochs_al_ccd.parquet`.

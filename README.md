@@ -1,26 +1,43 @@
 # gaia-bh-pinn
 
-Physics-Informed Neural Networks (PINNs) for reconstructing 3D binary orbits and inferring unseen dormant black hole masses from Gaia DR4 epoch astrometry, paired with an interactive 3D web visualizer.
+**Physics-Informed Neural Networks for Orbital Reconstruction and Mass Inference of Dormant Black Hole Binaries Using Gaia DR4**
+
+A per-system barycentric PINN research framework benchmarking physics-constrained deep learning against classical Keplerian optimization, Bayesian posterior sampling, and unconstrained neural networks on Gaia DR4 epoch astrometry—paired with an interactive 3D scientific web explorer.
 
 **Author:** Dzulfiqar Yudha Pranata (`pranata-dev`)  
-**Status:** Phase 0 (Repository scaffolding and specification complete; schema verification and synthetic testbed next)  
-**Target:** Independent astrophysics research preprint (arXiv / Zenodo) and public web portfolio showcase
+**Current Status:** Phase 1 — Wave 2 Complete (`SYN-BH1` acceptance gates passed in commit `b138745`; Wave 3 multi-regime ablations next)  
+**Deliverables:** Independent astrophysics research preprint (arXiv / Zenodo) and public 3D web visualizer (`Next.js` + `React Three Fiber`)
 
 ---
 
-## Overview
+## Scientific Overview
 
-In dormant stellar-mass black hole binaries discovered via astrometry (such as Gaia BH1, BH2, and BH3), the black hole is invisible; its presence is encoded in the periodic wobble of its luminous companion star across irregularly sampled scanning epochs.
+In dormant stellar-mass black hole binaries discovered by Gaia (such as Gaia BH1, BH2, BH3, and newly identified DR4 systems), the black hole emits no light. Instead, Gaia measures the 1D along-scan (`AL`) astrometric wobble of its luminous stellar companion across irregular scanning angles over a 66-month baseline.
 
-This project formulates orbital reconstruction and companion-mass inference as a physics-informed inverse problem. A PyTorch neural network maps normalized observation time $\tau \in [-1, 1]$ to the star's 3D barycentric trajectory $\mathbf{r}_1(t)$ while optimizing a trainable black hole mass parameter $M_{\text{BH}}$ directly under Newton–Kepler gravitational dynamics:
+Each binary system is solved as an independent **per-system direct-coordinate barycentric inverse problem**. A PyTorch network maps normalized epoch time $\tau \in [-1, 1]$ to the luminous star's 3D barycentric trajectory $\mathbf{r}_1(t)$ while optimizing the effective mass parameter $\mu_{\text{eff}}$ (equivalent to the astrometric mass function $f_{M,a}$ under dark-companion flux ratio $\beta = 0$) directly under Newton–Kepler dynamics:
 
-$$\frac{d^2 \mathbf{r}_1}{dt^2} + \frac{G \, \mu_{\text{eff}}}{\left(|\mathbf{r}_1|^2 + \epsilon^2\right)^{3/2}} \mathbf{r}_1 = \mathbf{0}, \qquad \mu_{\text{eff}} = \frac{M_{\text{BH}}^3}{(M_* + M_{\text{BH}})^2}$$
+$$\frac{d^2\mathbf{r}_1}{dt^2} + \frac{G\,\mu_{\text{eff}}}{\left(|\mathbf{r}_1|^2 + \epsilon^2\right)^{3/2}}\mathbf{r}_1 = \mathbf{0}, \qquad \mu_{\text{eff}} = \frac{M_{\text{BH}}^3}{(M_* + M_{\text{BH}})^2}$$
 
-The composite training objective couples uncertainty-weighted astrometric observations (Gaia 1D along-scan abscissae $w_{\text{AL}}$ and optional radial velocities) with second-order automatic-differentiation ODE residuals and orbital conservation-law penalties:
+The composite objective couples heteroscedastic 1D along-scan observation likelihood (with learnable excess jitter $s$ for real Gaia CCD transits) with second-order automatic-differentiation ODE residuals and mean-centered orbital conservation penalties ($\bar{\varepsilon}, \bar{\mathbf{h}}$):
 
-$$\mathcal{L}_{\text{total}} = \mathcal{L}_{\text{data}} + \lambda_{\text{phys}}\,\mathcal{L}_{\text{ODE}} + \lambda_{\text{cons}}\,\mathcal{L}_{\text{cons}}$$
+$$\mathcal{L}_{\text{total}} = \mathcal{L}_{\text{obs}} + \lambda_{\text{phys}}\,\mathcal{L}_{\text{ODE}} + \lambda_{\text{cons}}\,\mathcal{L}_{\text{cons}} + \lambda_{\text{prior}}\,\mathcal{L}_{\text{prior}}$$
 
-All outputs are exported through a validated JSON contract into a Phase 3 interactive 3D explorer built with Next.js and React Three Fiber, allowing visitors to inspect raw Gaia epoch data, PINN-reconstructed orbits, ensemble uncertainty bands, and the effect of $\lambda_{\text{phys}}$ relative to pure data-driven neural networks.
+Companion mass $M_{\text{BH}}$ is recovered by propagating inferred $\mu_{\text{eff}}$ uncertainty against an external stellar-mass prior $P(M_*)$. Uncertainty quantification combines Deep Ensembles with low-dimensional classical Bayesian reference posteriors (`emcee` / `dynesty`).
+
+---
+
+## Wave 2 Highlight (`SYN-BH1` Synthetic Benchmark, `SEED = 42`)
+
+On the multi-orbit `SYN-BH1` testbed ($P = 185.6\text{ d}$, $T/P = 10.82$ cycles, $e = 0.45$, true $M_{\text{BH}} = 9.60\,M_\odot$, 52 irregular 1D AL epochs, `36/8/8` train/val/test split):
+
+| Model | $M_{\text{BH}}$ ($M_\odot$) | Rel. Err | Holdout Test AL RMS (mas) | 3D RMS ($\pm z$, AU) | Max $\|\Delta\varepsilon/\bar{\varepsilon}\|$ |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| Classical Keplerian LSQ (`EXP-100`) | `10.099 ± 0.246` | `5.19%` | `0.0516` | `0.0269` | `0.00e+00` |
+| Pure Data NN — `Tanh` (`EXP-101`) | N/A | N/A | `2.2298` | `0.8559` | `8.38e-01` |
+| Pure Data NN — `Fourier` (`EXP-101B`) | N/A | N/A | `0.5476` | `0.5344` | `8.42e+00` |
+| PINN — `Fourier`, `f64`, `AdamW+L-BFGS` (`EXP-103`) | `10.046` | `4.65%` | `0.0513` | `0.0244` | `7.37e-03` |
+
+Enforcing the barycentric ODE on the exact same `FourierMLP` architecture (`EXP-101B` -> `EXP-103`) reduces out-of-sample test AL RMS by **10.7x**, matches classical TRF optimization within `0.52%`, and reconstructs the unobserved line-of-sight coordinate $z_1(t)$ (up to exact $\pm z$ astrometric reflection symmetry).
 
 ---
 
@@ -28,114 +45,87 @@ All outputs are exported through a validated JSON contract into a Phase 3 intera
 
 ```text
 gaia-bh-pinn/
-├── AGENTS.md                   # Coding, physics, plotting, and phase-lock guardrails
-├── PRD.md                      # Technical specification, math model, acceptance gates
-├── RESEARCH_LOG.md             # Chronological experiment and ablation tracker
-├── README.md                   # Project overview and quickstart
+├── AGENTS.md                           # Physics, coding, plotting, and phase-lock guardrails
+├── PRD.md                              # Scientific specification, math model, cohorts, gates
+├── RESEARCH_LOG.md                     # Chronological experiment metrics, failure modes, ADRs
+├── README.md                           # Project overview and quickstart
 ├── research/
-│   ├── DATA_SCHEMA.md          # Gaia DR4 ingestion notes and web JSON contract
-│   ├── notebooks/              # Primary interactive execution (Local / Kaggle / Colab)
-│   │   ├── 00_dr4_schema_and_fetch.ipynb      # DR4 TAP schema check & epoch ingestion
-│   │   ├── 01_phase1_synthetic_pinn.ipynb     # Phase 1 synthetic testbed & PINN
-│   │   └── 02_phase2_dr4_train_and_export.ipynb # Phase 2 DR4 training & JSON export
-│   ├── 00_inspect_schema.py    # Live ESA Gaia DR4 TAP schema verification
-│   ├── 01_fetch_dr4.py         # Authenticated Gaia DR4 query & DataLink fetcher
-│   ├── 02_synthetic_test.py    # Kepler synthetic orbit validation suite
-│   ├── 03_baselines.py         # Pure NN (lambda=0) & classical LSQ baselines
-│   ├── 04_train_pinn.py        # Ensemble PINN training and ablation sweeps
-│   ├── 05_evaluate_plots.py    # Publication-ready residual and diagnostic figures
-│   ├── export_to_web.py        # Validated JSON exporter for frontend visualization
-│   └── src/                    # Core physics, models, IO, and plotting utilities
-├── data/                       # Local/cached raw and processed datasets (gitignored)
-├── artifacts/                  # Checkpoints, scalers, Optuna studies (gitignored)
-├── figures/                    # Final exported PNG/PDF plots
-├── docs/                       # Preprint draft (LaTeX/Markdown)
-└── web/                        # Phase 3: Next.js + React Three Fiber visualizer
+│   ├── DATA_SCHEMA.md                  # Gaia DR4 CCD/catalog schema + Web JSON v1.1 contract
+│   ├── notebooks/
+│   │   ├── 00_dr4_schema_and_fetch.ipynb        # Phase 2a: Live TAP check & DR4 DataLink fetch
+│   │   ├── 01_phase1_synthetic_pinn.ipynb       # Phase 1: Synthetic testbed (Waves 1-3)
+│   │   └── 02_phase2_dr4_train_and_export.ipynb # Phase 2b: DR4 inference, UQ, JSON export
+│   ├── src/                            # Reusable modules (refactored as pipeline stabilizes)
+│   └── tests/                          # Unit tests (Kepler, autograd, int64 time, JSON schema)
+├── data/                               # Local/cached raw & processed datasets (gitignored)
+├── artifacts/                          # Model checkpoints & MCMC chains (gitignored)
+├── figures/                            # Publication-ready PNG (300 DPI) & vector PDF plots
+├── docs/                               # LaTeX preprint draft and technical notes
+└── web/                                # Phase 3: Next.js + React Three Fiber 3D visualizer
 ```
 
 ---
 
 ## Milestones
 
-- [x] **Phase 0a:** Repository specifications (`AGENTS.md`, `PRD.md`, `RESEARCH_LOG.md`, `DATA_SCHEMA.md`)
-- [ ] **Phase 0b:** Live Gaia DR4 TAP schema inspection (`00_inspect_schema.py`)
-- [ ] **Phase 1:** Synthetic orbit testbed passing acceptance gates across BH1/BH2/BH3 regimes (`02_synthetic_test.py`, `03_baselines.py`)
-- [ ] **Phase 2:** Real Gaia DR4 benchmark validation (BH1, BH2, BH3) and ensemble inference on top DR4 dormant black hole candidates
-- [ ] **Phase 3:** Interactive 3D web visualizer deployed on Vercel (`web/`)
-- [ ] **Phase 4:** LaTeX preprint draft, reproducible GitHub release, and Zenodo DOI archival
+- [x] **Phase 0:** Repository scaffolding, specifications (`AGENTS.md`, `PRD.md`, `RESEARCH_LOG.md`, `DATA_SCHEMA.md`), Git + `.gitignore`
+- [x] **Phase 1 — Wave 1 (`b0adc07`):** Barycentric physics & autograd verification (`01_phase1_synthetic_pinn.ipynb` Cells 0–3)
+- [x] **Phase 1 — Wave 2 (`b138745`, `a100546`):** `SYN-BH1` classical LSQ, Pure NN controls, Fourier PINN, and Phase 1 gate verification (Cells 4–7)
+- [ ] **Phase 1 — Wave 3:** `SYN-BH2`, `SYN-BH3` (random + chronological holdout), `25%–150%` partial-arc sweep, `Tanh+f64+L-BFGS` & $\lambda_{\text{cons}}$ ablations, Deep Ensemble vs. `emcee` UQ audit (Cells 8–10)
+- [ ] **Phase 2a:** Live Gaia DR4 TAP inspection (`00_dr4_schema_and_fetch.ipynb`) + **Gaia BH1** CCD-level pilot validation
+- [ ] **Phase 2b:** Gaia BH2, BH3, BH15 & DR4 Cohort A/B/C evaluation (`02_phase2_dr4_train_and_export.ipynb`) + validated `web/public/data/black_holes_dr4.json`
+- [ ] **Phase 3:** Interactive 3D Web MVP (`Gaia Black Hole Research Explorer`, Next.js + R3F, Vercel)
+- [ ] **Phase 4:** LaTeX preprint, public code/artifact release, and Zenodo DOI archival
 
-### Planned Post-Release Extensions
-- **Extension I (Galactic Potential PINN):** Backward orbit integration in a Milky Way potential $\Phi_{\text{MW}}$ to analyze $|Z_{\max}|$ and natal-kick kinematics.
-- **Extension J (Relativistic Surrogate PINN):** Lightweight Schwarzschild/Kerr null-geodesic surrogate exported to ONNX Runtime Web for real-time lensing visualization driven by inferred $M_{\text{BH}}$ values.
+### Planned Post-Core Extensions (Out of Scope for Paper #1)
+- **Extension I — Galactic Dynamics & Natal Kicks:** 6D Milky Way orbit integration benchmarked first with `galpy`, axisymmetric $(E, L_z)$ Galactic Potential PINN, and 3D Milky Way explorer with time slider.
+- **Extension J — Relativistic Lensing Surrogate PINN:** Schwarzschild/Kerr null-geodesic PINN exported to ONNX Runtime Web for interactive shadow visualization driven by Phase 2 $M_{\text{BH}}$ estimates.
 
 ---
 
 ## Quickstart (Research Environment)
 
-### 1. Clone and Setup (Windows PowerShell)
+### Windows PowerShell (Local Dev)
 ```powershell
 git clone https://github.com/pranata-dev/gaia-bh-pinn.git
 cd gaia-bh-pinn
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install --upgrade pip
-pip install torch numpy scipy pandas pyarrow matplotlib astroquery astropy optuna pydantic pytest python-dotenv
+pip install torch numpy scipy pandas pyarrow matplotlib astroquery astropy emcee dynesty corner optuna pydantic pytest python-dotenv jupyter
 ```
 
-### 2. Clone and Setup (Linux / Google Colab Pro / Kaggle)
+### Linux / Google Colab Pro / Kaggle
 ```bash
 git clone https://github.com/pranata-dev/gaia-bh-pinn.git
 cd gaia-bh-pinn
-pip install torch numpy scipy pandas pyarrow matplotlib astroquery astropy optuna pydantic pytest python-dotenv
+pip install torch numpy scipy pandas pyarrow matplotlib astroquery astropy emcee dynesty corner optuna pydantic pytest python-dotenv
 ```
 
-### 3. Optional Gaia Archive Credentials (`.env`, never committed)
+### Optional ESA Gaia Archive Credentials (`.env`, gitignored)
 ```text
 GAIA_USER=your_esa_cosmos_username
 GAIA_PASS=your_esa_cosmos_password
-```
-
-### 4. Planned Execution Order
-
-Primary interactive execution (Local / Kaggle / Google Colab) lives in `research/notebooks/`:
-1. `research/notebooks/00_dr4_schema_and_fetch.ipynb` — Live DR4 TAP schema verification and epoch ingestion
-2. `research/notebooks/01_phase1_synthetic_pinn.ipynb` — Phase 1 synthetic Kepler testbed, baselines, and PINN validation
-3. `research/notebooks/02_phase2_dr4_train_and_export.ipynb` — Phase 2 real DR4 training, ensemble UQ, and web JSON export
-
-Optional script equivalents:
-```bash
-python research/00_inspect_schema.py          # Verify live DR4 table/column names
-python research/02_synthetic_test.py          # Verify PINN vs NN baseline on synthetic data
-python research/01_fetch_dr4.py               # Download benchmark + candidate epoch data
-python research/03_baselines.py               # Run classical LSQ and lambda=0 NN baselines
-python research/04_train_pinn.py              # Train ensemble PINN and ablations
-python research/05_evaluate_plots.py          # Generate publication plots
-python research/export_to_web.py              # Export validated JSON to web/public/data/
 ```
 
 ---
 
 ## Compute Workflow
 
-| Stage | Platform | Purpose |
+| Stage | Platform | Rationale |
 | :--- | :--- | :--- |
-| Development, unit tests, UI | Local (Windows ThinkPad T14 Gen 1, Antigravity IDE) | Code architecture, dry runs, Next.js + R3F frontend |
-| ADQL ingestion & classical baselines | Kaggle CPU / Colab CPU | Fast batch extraction and `scipy.optimize` sweeps |
-| Ensemble PINNs & `float64` ablations | Google Colab Pro (L4 / A100) or Kaggle GPU | High-throughput autograd sweeps with Drive checkpointing |
+| Dev, unit tests, single-system `f64` L-BFGS, Phase 3 UI | Local Windows (ThinkPad T14 Gen 1, Antigravity IDE) | Low-overhead CPU runs (`SYN-BH1` PINN finishes in ~67s) and clean frontend dev |
+| DR4 TAP/DataLink ingestion, multi-seed LSQ & `emcee`/`dynesty` | Kaggle CPU / Colab CPU | Keeps GPU quota free; caches `.parquet` directly to Drive / Kaggle Dataset |
+| Large partial-arc sweeps & multi-seed Deep Ensembles | Google Colab Pro (L4 / A100 + High-RAM) | High-throughput sweeps with persistent Google Drive checkpointing |
 
 ---
 
-## Background and Lineage
+## Background and Data Attribution
 
-This work builds on the author's B.S. Physics undergraduate thesis at IPB University (2026), which benchmarked tabular neural networks (Baseline MLP, Pre-Norm ResNet-MLP, Baseline Transformer, and Pre-Norm FT-Transformer) on 1.35M Gaia DR3 stars for stellar evolutionary phase classification and mass regression. `gaia-bh-pinn` transitions away from static catalog emulation toward physics-constrained modeling of raw time-series astrometry from Gaia DR4.
+This project builds on the author's B.S. Physics undergraduate thesis at IPB University (2026), which benchmarked tabular neural networks (Baseline MLP, Pre-Norm ResNet-MLP, Baseline Transformer, and Pre-Norm FT-Transformer) on 1.35M Gaia DR3 stars for stellar evolution classification and mass regression. `gaia-bh-pinn` transitions from catalog-level emulation to physics-constrained inverse modeling of Gaia DR4 time-series astrometry.
 
----
-
-## License and Data Attribution
-
-- Source code: MIT License (to be added in repository root).
-- Derived figures and catalog artifacts: CC-BY-4.0 (planned upon Zenodo archive).
-- Astronomical data attribution: This research makes use of data from the European Space Agency (ESA) mission Gaia, processed by the Gaia Data Processing and Analysis Consortium (DPAC).
+- **Data Attribution:** This research makes use of data from the European Space Agency (ESA) mission Gaia, processed by the Gaia Data Processing and Analysis Consortium (DPAC).
+- **License:** MIT License (code); CC-BY-4.0 (planned for derived figures and catalog artifacts on Zenodo).
 
 ---
 
