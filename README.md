@@ -1,4 +1,4 @@
-# gaia-bh-pinn
+# Gaia Data Release 4 Dormant Black Hole PINN
 
 **Physics-Informed Neural Networks for Orbital Reconstruction and Mass Inference of Dormant Black Hole Binaries Using Gaia DR4**
 
